@@ -754,7 +754,7 @@ fn managed_row_is_visible(
     if publication_is_retired(database, publication_id)? {
         return Ok(false);
     }
-    let Some(prepared) = crate::local_media_store::load_publication(directory, publication_id)?
+    let Ok(Some(prepared)) = crate::local_media_store::load_publication(directory, publication_id)
     else {
         return Ok(false);
     };
@@ -1515,12 +1515,19 @@ fn reconcile_publications_locked(database: &Storage, directory: &Path) -> Result
         if publication_is_retired(database, &publication_id)? {
             continue;
         }
-        let Some(prepared) =
-            crate::local_media_store::load_publication(directory, &publication_id)?
+        // One unreadable journal or damaged object must not stop startup.
+        let Ok(Some(prepared)) =
+            crate::local_media_store::load_publication(directory, &publication_id)
         else {
             continue;
         };
-        publish_prepared_locked(database, directory, &prepared)?;
+        if let Err(error) = publish_prepared_locked(database, directory, &prepared) {
+            // Publishing verifies the object before it writes anything, so skipping a
+            // damaged one leaves its row and journal for repair. Other errors still stop.
+            if crate::local_media_store::verify_prepared_object(directory, &prepared).is_ok() {
+                return Err(error);
+            }
+        }
     }
     Ok(())
 }
@@ -2703,6 +2710,88 @@ mod tests {
             assert_eq!(recovery_namespace_snapshot(dir.path()), rows, "{case}");
             assert_eq!(media_snapshot(dir.path()), media, "{case}");
         }
+    }
+
+    #[test]
+    fn startup_survives_damaged_committed_object_and_offers_repair() {
+        for damaged_bytes in [None, Some(b"corrupt bytes".as_slice())] {
+            let dir = tempdir().unwrap();
+            let (track, source, object) = recovery_fixture(dir.path());
+            let neighbor_source = dir.path().join("neighbor.mp3");
+            fs::write(&neighbor_source, b"another complete audio object").unwrap();
+            let neighbor =
+                prepared_import_fixture(dir.path(), &neighbor_source, "test-healthy-neighbor");
+            let neighbor = publish_prepared(dir.path(), &neighbor).unwrap();
+            set_favorite(dir.path(), &track.id, true).unwrap();
+            initialize_catalog(dir.path()).unwrap();
+            match damaged_bytes {
+                None => fs::remove_file(&object).unwrap(),
+                Some(bytes) => fs::write(&object, bytes).unwrap(),
+            }
+            let rows = recovery_namespace_snapshot(dir.path());
+            let journals = journal_snapshot(dir.path());
+            forget_database(dir.path());
+
+            let started =
+                initialize_catalog(dir.path()).expect("one damaged object must not stop startup");
+
+            assert_eq!(started.tracks.len(), 1);
+            assert_eq!(started.tracks[0].id, neighbor.id);
+            assert_eq!(list_damaged_tracks(dir.path()).unwrap().len(), 1);
+            assert_eq!(recovery_namespace_snapshot(dir.path()), rows);
+            assert_eq!(journal_snapshot(dir.path()), journals);
+
+            let restored =
+                restore_managed_track(dir.path(), &track.id, source.to_str().unwrap(), |_| Ok(()))
+                    .unwrap();
+            assert!(restored.favorite);
+            forget_database(dir.path());
+            assert_eq!(initialize_catalog(dir.path()).unwrap().tracks.len(), 2);
+        }
+    }
+
+    #[test]
+    fn startup_defers_uncommitted_publication_until_its_object_returns() {
+        let dir = tempdir().unwrap();
+        let prepared = prepared_fixture(dir.path());
+        let object = dir.path().join(&prepared.object_receipt.relative_path);
+        let bytes = fs::read(&object).unwrap();
+        fs::remove_file(&object).unwrap();
+        let journals = journal_snapshot(dir.path());
+
+        let started =
+            initialize_catalog(dir.path()).expect("an unfinished import must not stop startup");
+
+        assert!(started.tracks.is_empty());
+        assert_eq!(journal_snapshot(dir.path()), journals);
+        fs::write(&object, bytes).unwrap();
+        forget_database(dir.path());
+        assert_eq!(initialize_catalog(dir.path()).unwrap().tracks.len(), 1);
+    }
+
+    #[test]
+    fn startup_survives_unreadable_publication_journal() {
+        let dir = tempdir().unwrap();
+        let (_track, _source, object) = recovery_fixture(dir.path());
+        initialize_catalog(dir.path()).unwrap();
+        let journal = journal_snapshot(dir.path()).remove(0).0;
+        let text = fs::read_to_string(&journal).unwrap();
+        fs::write(
+            &journal,
+            format!("{}\nnot json\n", text.lines().next().unwrap()),
+        )
+        .unwrap();
+        let rows = recovery_namespace_snapshot(dir.path());
+        let journals = journal_snapshot(dir.path());
+        forget_database(dir.path());
+
+        let started =
+            initialize_catalog(dir.path()).expect("one unreadable journal must not stop startup");
+
+        assert!(started.tracks.is_empty());
+        assert!(object.is_file());
+        assert_eq!(recovery_namespace_snapshot(dir.path()), rows);
+        assert_eq!(journal_snapshot(dir.path()), journals);
     }
 
     #[test]
