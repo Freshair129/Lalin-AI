@@ -820,10 +820,9 @@ fn managed_recovery_candidate(
     let Some(publication_id) = row.get("publication_id").and_then(Value::as_str) else {
         return Ok(None);
     };
-    let Some(track_id) = row.get("id").and_then(Value::as_str) else {
-        return Ok(None);
-    };
-    if publication_is_retired(database, publication_id)? || track_is_retired(database, track_id)? {
+    // Removal retires the publication. A track-level record also covers a song that
+    // was removed and then imported again, which must stay repairable.
+    if publication_is_retired(database, publication_id)? {
         return Ok(None);
     }
     let prepared = match crate::local_media_store::load_publication(directory, publication_id) {
@@ -1311,18 +1310,16 @@ fn replace_catalog_in_storage(
         let Some(id) = row.get("id").and_then(Value::as_str) else {
             continue;
         };
-        if row.get("storage_kind").and_then(Value::as_str) != Some("managed")
-            || listed.contains(id)
-            || track_is_retired(database, id)?
+        if row.get("storage_kind").and_then(Value::as_str) != Some("managed") || listed.contains(id)
         {
             continue;
         }
-        if let Some(publication_id) = row.get("publication_id").and_then(Value::as_str) {
-            if publication_is_retired(database, publication_id)? {
-                continue;
-            }
-        }
-        if !managed_row_is_visible(database, directory, row)? {
+        // The track-level record outlives a later re-import, so ask the publication.
+        let retired = match row.get("publication_id").and_then(Value::as_str) {
+            Some(publication_id) => publication_is_retired(database, publication_id)?,
+            None => track_is_retired(database, id)?,
+        };
+        if !retired && !managed_row_is_visible(database, directory, row)? {
             protected_active_ids.insert(id);
         }
     }
@@ -1335,6 +1332,10 @@ fn replace_catalog_in_storage(
         .map(|track| track.id.as_str())
         .chain(protected_active_ids.iter().copied())
         .collect::<HashSet<_>>();
+    // Kept rows count too: a table over the limit cannot be read again at all.
+    if desired.len() > MAX_TRACKS {
+        return Err("คลังรองรับไม่เกิน 10,000 ไฟล์ในรุ่นนี้".into());
+    }
     let retirements = existing
         .iter()
         .filter(|row| row.get("storage_kind").and_then(Value::as_str) == Some("managed"))
@@ -2889,6 +2890,48 @@ mod tests {
             .expect("an older unfinished import must not stop startup");
 
         assert_eq!(started.tracks.len(), 1);
+    }
+
+    #[test]
+    fn reimported_song_stays_repairable_after_its_earlier_removal() {
+        let dir = tempdir().unwrap();
+        let (first, source, object) = recovery_fixture(dir.path());
+        remove_track(dir.path(), &first.id).unwrap();
+        let again = prepared_import_fixture(dir.path(), &source, "test-reimport");
+        let track = publish_prepared(dir.path(), &again).unwrap();
+        assert_eq!(track.id, first.id);
+        set_favorite(dir.path(), &track.id, true).unwrap();
+        fs::remove_file(&object).unwrap();
+        forget_database(dir.path());
+        let started = initialize_catalog(dir.path()).unwrap();
+
+        replace_catalog(dir.path(), &started).unwrap();
+
+        assert_eq!(list_damaged_tracks(dir.path()).unwrap().len(), 1);
+        let restored =
+            restore_managed_track(dir.path(), &track.id, source.to_str().unwrap(), |_| Ok(()))
+                .unwrap();
+        assert!(restored.favorite);
+    }
+
+    #[test]
+    fn replacement_counts_hidden_rows_toward_the_library_limit() {
+        let dir = tempdir().unwrap();
+        let (_track, _source, object) = recovery_fixture(dir.path());
+        fs::remove_file(&object).unwrap();
+        let tracks = (0..MAX_TRACKS)
+            .map(|index| {
+                let mut track = crate::library::track(&dir.path().join(format!("{index}.wav")));
+                track.id = format!("limit-{index}");
+                track
+            })
+            .collect();
+        let rows = recovery_namespace_snapshot(dir.path());
+
+        let error = replace_catalog(dir.path(), &Library { version: 1, tracks }).unwrap_err();
+
+        assert!(error.contains("10,000"), "{error}");
+        assert_eq!(recovery_namespace_snapshot(dir.path()), rows);
     }
 
     #[test]
