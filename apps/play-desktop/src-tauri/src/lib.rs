@@ -4,11 +4,11 @@ mod library_store;
 mod local_media_store;
 mod media_validation;
 mod migration;
+#[cfg(feature = "personal-youtube-web")]
+pub mod personal_youtube;
 pub mod smart_medley;
 mod smart_medley_store;
 pub mod system_eq;
-#[cfg(feature = "personal-youtube-web")]
-pub mod personal_youtube;
 
 use library::LibraryState;
 use std::{path::PathBuf, sync::Mutex};

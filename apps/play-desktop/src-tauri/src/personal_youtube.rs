@@ -44,14 +44,24 @@ const BROWSER_ARGS: &str =
 
 /// Equal-power gains for crossfade progress `p` in [0, 1]: (outgoing, incoming).
 pub fn equal_power(p: f64) -> (f64, f64) {
-    let p = if p.is_finite() { p.clamp(0.0, 1.0) } else { 0.0 };
+    let p = if p.is_finite() {
+        p.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let angle = p * std::f64::consts::FRAC_PI_2;
     (angle.cos(), angle.sin())
 }
 
 /// The `<video>.volume` a deck should have: its crossfade gain times Play's master volume.
 pub fn effective_volume(gain: f64, master: f64, muted: bool) -> f64 {
-    let clean = |v: f64, fallback: f64| if v.is_finite() { v.clamp(0.0, 1.0) } else { fallback };
+    let clean = |v: f64, fallback: f64| {
+        if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            fallback
+        }
+    };
     if muted {
         0.0
     } else {
@@ -60,28 +70,52 @@ pub fn effective_volume(gain: f64, master: f64, muted: bool) -> f64 {
 }
 
 fn valid_video_id(id: &str) -> bool {
-    id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    id.len() == 11
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 fn valid_list_id(id: &str) -> bool {
-    (2..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    (2..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// Same rules as CR-009 `parseYoutubeUrl`: official https hosts only, no
 /// userinfo or port, video or playlist pages only.
 pub fn parse_youtube(raw: &str) -> Option<(Option<String>, Option<String>)> {
     let text = raw.trim();
-    let authority = text.strip_prefix("https://")?.split(['/', '?', '#']).next()?;
+    let authority = text
+        .strip_prefix("https://")?
+        .split(['/', '?', '#'])
+        .next()?;
     if authority.is_empty() || authority.contains('@') || authority.contains(':') {
         return None;
     }
     let url = Url::parse(text).ok()?;
     let host = url.host_str()?;
-    if !matches!(host, "youtube.com" | "www.youtube.com" | "m.youtube.com" | "music.youtube.com" | "youtu.be" | "www.youtu.be") {
+    if !matches!(
+        host,
+        "youtube.com"
+            | "www.youtube.com"
+            | "m.youtube.com"
+            | "music.youtube.com"
+            | "youtu.be"
+            | "www.youtu.be"
+    ) {
         return None;
     }
-    let segments: Vec<&str> = url.path_segments().map(|s| s.filter(|p| !p.is_empty()).collect()).unwrap_or_default();
-    let query = |key: &str| url.query_pairs().find(|(k, _)| k == key).map(|(_, v)| v.into_owned());
+    let segments: Vec<&str> = url
+        .path_segments()
+        .map(|s| s.filter(|p| !p.is_empty()).collect())
+        .unwrap_or_default();
+    let query = |key: &str| {
+        url.query_pairs()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.into_owned())
+    };
     let video = if host.ends_with("youtu.be") {
         segments.first().map(|s| s.to_string())
     } else {
@@ -133,20 +167,29 @@ pub struct SearchResult {
 }
 
 fn text_at<'a>(value: &'a Value, path: &[&str]) -> Option<&'a str> {
-    path.iter().try_fold(value, |v, key| v.get(key))?.as_str().filter(|s| !s.trim().is_empty())
+    path.iter()
+        .try_fold(value, |v, key| v.get(key))?
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
 }
 
 fn is_clock(text: &str) -> bool {
     let parts: Vec<&str> = text.split(':').collect();
     (2..=3).contains(&parts.len())
-        && parts.iter().all(|p| !p.is_empty() && p.len() <= 2 && p.bytes().all(|b| b.is_ascii_digit()))
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.len() <= 2 && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// First duration-looking badge text ("4:02", "1:02:33") anywhere under `value`.
 fn find_clock(value: &Value) -> Option<String> {
     match value {
         Value::Object(map) => {
-            if let Some(text) = map.get("thumbnailBadgeViewModel").and_then(|b| b.get("text")).and_then(Value::as_str) {
+            if let Some(text) = map
+                .get("thumbnailBadgeViewModel")
+                .and_then(|b| b.get("text"))
+                .and_then(Value::as_str)
+            {
                 if is_clock(text) {
                     return Some(text.to_string());
                 }
@@ -177,13 +220,22 @@ fn lockup_result(lockup: &Value) -> Option<SearchResult> {
         .and_then(Value::as_array)
         .and_then(|parts| {
             parts.iter().find_map(|part| {
-                text_at(part, &["text", "content"])
-                    .or_else(|| text_at(part, &["avatarStack", "avatarStackViewModel", "text", "content"]))
+                text_at(part, &["text", "content"]).or_else(|| {
+                    text_at(
+                        part,
+                        &["avatarStack", "avatarStackViewModel", "text", "content"],
+                    )
+                })
             })
         })
         .unwrap_or_default()
         .to_string();
-    Some(SearchResult { video_id, title, channel, duration })
+    Some(SearchResult {
+        video_id,
+        title,
+        channel,
+        duration,
+    })
 }
 
 /// Older results markup, kept so a rollback on YouTube's side still parses.
@@ -192,9 +244,18 @@ fn legacy_result(renderer: &Value) -> Option<SearchResult> {
     let title = text_at(renderer, &["title", "runs"])
         .map(str::to_string)
         .or_else(|| {
-            renderer.get("title")?.get("runs")?.as_array()?.first()?.get("text")?.as_str().map(str::to_string)
+            renderer
+                .get("title")?
+                .get("runs")?
+                .as_array()?
+                .first()?
+                .get("text")?
+                .as_str()
+                .map(str::to_string)
         })?;
-    let duration = text_at(renderer, &["lengthText", "simpleText"]).filter(|t| is_clock(t))?.to_string();
+    let duration = text_at(renderer, &["lengthText", "simpleText"])
+        .filter(|t| is_clock(t))?
+        .to_string();
     let channel = renderer
         .get("ownerText")
         .and_then(|o| o.get("runs"))
@@ -204,7 +265,12 @@ fn legacy_result(renderer: &Value) -> Option<SearchResult> {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
-    Some(SearchResult { video_id, title, channel, duration })
+    Some(SearchResult {
+        video_id,
+        title,
+        channel,
+        duration,
+    })
 }
 
 fn collect_results(value: &Value, out: &mut Vec<SearchResult>) {
@@ -218,8 +284,13 @@ fn collect_results(value: &Value, out: &mut Vec<SearchResult>) {
                 .and_then(lockup_result)
                 .or_else(|| map.get("videoRenderer").and_then(legacy_result));
             if let Some(result) = found {
-                if valid_video_id(&result.video_id) && !out.iter().any(|r| r.video_id == result.video_id) {
-                    out.push(SearchResult { title: result.title.chars().take(200).collect(), ..result });
+                if valid_video_id(&result.video_id)
+                    && !out.iter().any(|r| r.video_id == result.video_id)
+                {
+                    out.push(SearchResult {
+                        title: result.title.chars().take(200).collect(),
+                        ..result
+                    });
                 }
                 return;
             }
@@ -242,7 +313,10 @@ pub fn parse_search_results(data: &Value) -> Vec<SearchResult> {
 
 /// Resolves a manifest's `__MSG_key__` name through `_locales/<default>/messages.json`.
 pub fn resolve_manifest_text(text: &str, messages: Option<&Value>) -> String {
-    let Some(key) = text.strip_prefix("__MSG_").and_then(|t| t.strip_suffix("__")) else {
+    let Some(key) = text
+        .strip_prefix("__MSG_")
+        .and_then(|t| t.strip_suffix("__"))
+    else {
         return text.to_string();
     };
     messages
@@ -345,7 +419,13 @@ impl DecksState {
 
 /// True when an idle deck reports a video that Play did not load there, such
 /// as YouTube autoplay moving on after the deck faded out.
-fn is_unrequested_video(deck: usize, active: usize, fading: bool, info: &DeckInfo, report: &DeckReport) -> bool {
+fn is_unrequested_video(
+    deck: usize,
+    active: usize,
+    fading: bool,
+    info: &DeckInfo,
+    report: &DeckReport,
+) -> bool {
     deck != active
         && !fading
         && !info.cued
@@ -395,7 +475,11 @@ pub struct ExtensionInfo {
 // ---------- webview plumbing ----------
 
 fn root_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(app.path().app_data_dir().map_err(|e| e.to_string())?.join("personal-youtube"))
+    Ok(app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("personal-youtube"))
 }
 
 fn extensions_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -415,7 +499,9 @@ fn snapshot(app: &AppHandle) -> DecksSnapshot {
         fade_seconds: state.fade_seconds,
         fading: state.fading,
         mix: state.mix,
-        extensions_dir: extensions_dir(app).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(),
+        extensions_dir: extensions_dir(app)
+            .map(|d| d.to_string_lossy().into_owned())
+            .unwrap_or_default(),
     }
 }
 
@@ -424,7 +510,8 @@ fn emit_snapshot(app: &AppHandle) {
 }
 
 fn deck_webview(app: &AppHandle, deck: usize) -> Result<Webview, String> {
-    app.get_webview(DECK_LABELS[deck]).ok_or_else(|| "YouTube Decks ยังไม่ได้เปิด".to_string())
+    app.get_webview(DECK_LABELS[deck])
+        .ok_or_else(|| "YouTube Decks ยังไม่ได้เปิด".to_string())
 }
 
 fn eval(app: &AppHandle, deck: usize, js: &str) {
@@ -434,7 +521,11 @@ fn eval(app: &AppHandle, deck: usize, js: &str) {
 }
 
 fn apply_volume(app: &AppHandle, deck: usize) {
-    let volume = app.state::<SharedDecks>().lock().unwrap().desired_volume(deck);
+    let volume = app
+        .state::<SharedDecks>()
+        .lock()
+        .unwrap()
+        .desired_volume(deck);
     eval(
         app,
         deck,
@@ -447,7 +538,11 @@ fn set_gain(app: &AppHandle, deck: usize, gain: f64) {
     {
         let shared = app.state::<SharedDecks>();
         let mut state = shared.lock().unwrap();
-        state.gains[deck] = if gain.is_finite() { gain.clamp(0.0, 1.0) } else { 1.0 };
+        state.gains[deck] = if gain.is_finite() {
+            gain.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
     }
     apply_volume(app, deck);
 }
@@ -540,27 +635,34 @@ const SEARCH_SCRIPT: &str = r##"
 })();
 "##;
 
-fn profile_webview(app: &AppHandle, label: &str, url: Url, script: &str) -> Result<tauri::webview::WebviewBuilder<tauri::Wry>, String> {
+fn profile_webview(
+    app: &AppHandle,
+    label: &str,
+    url: Url,
+    script: &str,
+) -> Result<tauri::webview::WebviewBuilder<tauri::Wry>, String> {
     let root = root_dir(app)?;
     let data_dir = root.join("webview");
     std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
     let extensions = extensions_dir(app)?;
     let nav_app = app.clone();
-    Ok(tauri::webview::WebviewBuilder::new(label, WebviewUrl::External(url))
-        .data_directory(data_dir)
-        .additional_browser_args(BROWSER_ARGS)
-        .browser_extensions_enabled(true)
-        .extensions_path(&extensions)
-        .initialization_script(script)
-        .on_navigation(move |url| {
-            if allowed_navigation(url) {
-                return true;
-            }
-            use tauri_plugin_opener::OpenerExt;
-            let _ = nav_app.opener().open_url(url.as_str(), None::<&str>);
-            false
-        })
-        .auto_resize())
+    Ok(
+        tauri::webview::WebviewBuilder::new(label, WebviewUrl::External(url))
+            .data_directory(data_dir)
+            .additional_browser_args(BROWSER_ARGS)
+            .browser_extensions_enabled(true)
+            .extensions_path(&extensions)
+            .initialization_script(script)
+            .on_navigation(move |url| {
+                if allowed_navigation(url) {
+                    return true;
+                }
+                use tauri_plugin_opener::OpenerExt;
+                let _ = nav_app.opener().open_url(url.as_str(), None::<&str>);
+                false
+            })
+            .auto_resize(),
+    )
 }
 
 fn ensure_window(app: &AppHandle) -> Result<(), String> {
@@ -576,7 +678,12 @@ fn ensure_window(app: &AppHandle) -> Result<(), String> {
     let (width, height) = (1280.0, 460.0);
 
     for (index, label) in DECK_LABELS.iter().enumerate() {
-        let builder = profile_webview(app, label, Url::parse("https://www.youtube.com/").unwrap(), DECK_SCRIPT)?;
+        let builder = profile_webview(
+            app,
+            label,
+            Url::parse("https://www.youtube.com/").unwrap(),
+            DECK_SCRIPT,
+        )?;
         window
             .add_child(
                 builder,
@@ -622,7 +729,11 @@ fn search_webview(app: &AppHandle, url: Url) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let builder = profile_webview(app, SEARCH_LABEL, url, SEARCH_SCRIPT)?;
     window
-        .add_child(builder, LogicalPosition::new(0.0, 0.0), LogicalSize::new(1024.0, 720.0))
+        .add_child(
+            builder,
+            LogicalPosition::new(0.0, 0.0),
+            LogicalSize::new(1024.0, 720.0),
+        )
         .map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -672,7 +783,11 @@ fn start_crossfade(app: &AppHandle, seconds: f64) {
         state.fade_generation += 1;
         (state.active, other(state.active), state.fade_generation)
     };
-    let seconds = if seconds.is_finite() { seconds.clamp(0.5, 30.0) } else { 5.0 };
+    let seconds = if seconds.is_finite() {
+        seconds.clamp(0.5, 30.0)
+    } else {
+        5.0
+    };
     let app = app.clone();
     std::thread::spawn(move || {
         set_gain(&app, to, 0.0);
@@ -716,16 +831,30 @@ fn read_extensions(dir: &Path) -> Vec<ExtensionInfo> {
         .filter(|entry| entry.path().is_dir())
         .filter_map(|entry| {
             let path = entry.path();
-            let manifest: Value = serde_json::from_str(&std::fs::read_to_string(path.join("manifest.json")).ok()?).ok()?;
+            let manifest: Value =
+                serde_json::from_str(&std::fs::read_to_string(path.join("manifest.json")).ok()?)
+                    .ok()?;
             let messages = manifest
                 .get("default_locale")
                 .and_then(Value::as_str)
-                .and_then(|locale| std::fs::read_to_string(path.join("_locales").join(locale).join("messages.json")).ok())
+                .and_then(|locale| {
+                    std::fs::read_to_string(
+                        path.join("_locales").join(locale).join("messages.json"),
+                    )
+                    .ok()
+                })
                 .and_then(|text| serde_json::from_str::<Value>(&text).ok());
             Some(ExtensionInfo {
                 folder: entry.file_name().to_string_lossy().into_owned(),
-                name: resolve_manifest_text(manifest.get("name").and_then(Value::as_str).unwrap_or("?"), messages.as_ref()),
-                version: manifest.get("version").and_then(Value::as_str).unwrap_or("").to_string(),
+                name: resolve_manifest_text(
+                    manifest.get("name").and_then(Value::as_str).unwrap_or("?"),
+                    messages.as_ref(),
+                ),
+                version: manifest
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
             })
         })
         .collect();
@@ -753,7 +882,12 @@ pub async fn deck_open(app: AppHandle) -> Result<DecksSnapshot, String> {
 /// `start`: true plays now (pausing the other deck), false cues (holds paused),
 /// absent cues only when the other deck is playing.
 #[tauri::command]
-pub async fn deck_load(app: AppHandle, deck: usize, url: String, start: Option<bool>) -> Result<DecksSnapshot, String> {
+pub async fn deck_load(
+    app: AppHandle,
+    deck: usize,
+    url: String,
+    start: Option<bool>,
+) -> Result<DecksSnapshot, String> {
     if deck > 1 {
         return Err("invalid deck".into());
     }
@@ -764,7 +898,9 @@ pub async fn deck_load(app: AppHandle, deck: usize, url: String, start: Option<b
         None => {
             let shared = app.state::<SharedDecks>();
             let state = shared.lock().unwrap();
-            deck != state.active && state.decks[state.active].loaded && !state.decks[state.active].paused
+            deck != state.active
+                && state.decks[state.active].loaded
+                && !state.decks[state.active].paused
         }
     };
     let target = watch_url(video.as_deref(), list.as_deref(), cue).ok_or("ลิงก์ไม่ถูกต้อง")?;
@@ -772,7 +908,9 @@ pub async fn deck_load(app: AppHandle, deck: usize, url: String, start: Option<b
     if !cue {
         pause(&app, other(deck));
     }
-    deck_webview(&app, deck)?.navigate(parsed.clone()).map_err(|e| e.to_string())?;
+    deck_webview(&app, deck)?
+        .navigate(parsed.clone())
+        .map_err(|e| e.to_string())?;
     let seq = {
         let shared = app.state::<SharedDecks>();
         let mut state = shared.lock().unwrap();
@@ -823,7 +961,13 @@ pub fn deck_seek(app: AppHandle, time: f64) -> Result<(), String> {
         return Err("invalid time".into());
     }
     let active = app.state::<SharedDecks>().lock().unwrap().active;
-    eval(&app, active, &format!("(()=>{{const v=document.querySelector('video');if(v)v.currentTime={time:.3};}})()"));
+    eval(
+        &app,
+        active,
+        &format!(
+            "(()=>{{const v=document.querySelector('video');if(v)v.currentTime={time:.3};}})()"
+        ),
+    );
     Ok(())
 }
 
@@ -842,7 +986,11 @@ pub fn deck_set_master(app: AppHandle, volume: f64, muted: bool) {
     {
         let shared = app.state::<SharedDecks>();
         let mut state = shared.lock().unwrap();
-        state.master = if volume.is_finite() { volume.clamp(0.0, 1.0) } else { 1.0 };
+        state.master = if volume.is_finite() {
+            volume.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         state.muted = muted;
     }
     apply_volume(&app, 0);
@@ -852,7 +1000,11 @@ pub fn deck_set_master(app: AppHandle, volume: f64, muted: bool) {
 /// Manual crossfader: 0 = only A, 1 = only B, equal-power in between. Cancels a running fade.
 #[tauri::command]
 pub fn deck_set_mix(app: AppHandle, mix: f64) -> Result<(), String> {
-    let mix = if mix.is_finite() { mix.clamp(0.0, 1.0) } else { 0.0 };
+    let mix = if mix.is_finite() {
+        mix.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     {
         let shared = app.state::<SharedDecks>();
         let mut state = shared.lock().unwrap();
@@ -898,7 +1050,9 @@ pub fn deck_set_auto(app: AppHandle, enabled: bool, fade_seconds: f64) {
 pub fn deck_open_extensions_folder(app: AppHandle) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
     let dir = extensions_dir(&app)?;
-    app.opener().open_path(dir.to_string_lossy(), None::<&str>).map_err(|e| e.to_string())
+    app.opener()
+        .open_path(dir.to_string_lossy(), None::<&str>)
+        .map_err(|e| e.to_string())
 }
 
 /// Extensions found in the deck extensions folder (each subfolder with a manifest).
@@ -914,8 +1068,11 @@ pub async fn deck_search(app: AppHandle, query: String) -> Result<Vec<SearchResu
     if query.is_empty() || query.chars().count() > 200 {
         return Err("คำค้นหาว่างหรือยาวเกินไป".into());
     }
-    let url = Url::parse_with_params("https://www.youtube.com/results", &[("search_query", query.as_str())])
-        .map_err(|e| e.to_string())?;
+    let url = Url::parse_with_params(
+        "https://www.youtube.com/results",
+        &[("search_query", query.as_str())],
+    )
+    .map_err(|e| e.to_string())?;
     let (sender, receiver) = mpsc::channel();
     {
         let shared = app.state::<SharedDecks>();
@@ -942,7 +1099,8 @@ pub async fn deck_search(app: AppHandle, query: String) -> Result<Vec<SearchResu
                 .map_err(|_| "ค้นหา YouTube ไม่สำเร็จ (หมดเวลา)".to_string())?
         }
     };
-    let data: Value = serde_json::from_str(&raw).map_err(|_| "ค้นหา YouTube ไม่ได้ในตอนนี้".to_string())?;
+    let data: Value =
+        serde_json::from_str(&raw).map_err(|_| "ค้นหา YouTube ไม่ได้ในตอนนี้".to_string())?;
     Ok(parse_search_results(&data))
 }
 
@@ -954,7 +1112,11 @@ pub fn deck_search_report(app: AppHandle, webview: Webview, query: String, data:
     }
     let shared = app.state::<SharedDecks>();
     let mut state = shared.lock().unwrap();
-    if state.search_waiter.as_ref().is_some_and(|(waiting, _)| *waiting == query) {
+    if state
+        .search_waiter
+        .as_ref()
+        .is_some_and(|(waiting, _)| *waiting == query)
+    {
         if let Some((_, sender)) = state.search_waiter.take() {
             let _ = sender.send(data);
         }
@@ -974,7 +1136,10 @@ pub fn deck_media_key(app: AppHandle, webview: Webview, action: String) {
 /// Returns the `<video>.volume` Play wants for that deck.
 #[tauri::command]
 pub fn deck_report(app: AppHandle, webview: Webview, report: DeckReport) -> f64 {
-    let Some(deck) = DECK_LABELS.iter().position(|label| *label == webview.label()) else {
+    let Some(deck) = DECK_LABELS
+        .iter()
+        .position(|label| *label == webview.label())
+    else {
         return 1.0;
     };
     let (start_auto, started_by_user, desired) = {
@@ -1000,8 +1165,16 @@ pub fn deck_report(app: AppHandle, webview: Webview, report: DeckReport) -> f64 
         }
         let info = &mut state.decks[deck];
         info.loaded = true;
-        info.time = if report.time.is_finite() { report.time.max(0.0) } else { 0.0 };
-        info.duration = if report.duration.is_finite() { report.duration.max(0.0) } else { 0.0 };
+        info.time = if report.time.is_finite() {
+            report.time.max(0.0)
+        } else {
+            0.0
+        };
+        info.duration = if report.duration.is_finite() {
+            report.duration.max(0.0)
+        } else {
+            0.0
+        };
         info.paused = report.paused;
         info.ended = report.ended;
         info.volume = report.volume.clamp(0.0, 1.0);
@@ -1017,7 +1190,11 @@ pub fn deck_report(app: AppHandle, webview: Webview, report: DeckReport) -> f64 
             state.mix = deck as f64;
             state.gains[deck] = 1.0;
         }
-        let desired = if started_by_user { state.desired_volume(deck) } else { desired };
+        let desired = if started_by_user {
+            state.desired_volume(deck)
+        } else {
+            desired
+        };
         (state.should_auto_start(), started_by_user, desired)
     };
     if started_by_user {
@@ -1051,7 +1228,10 @@ mod tests {
 
     #[test]
     fn idle_deck_autoplay_is_unrequested() {
-        let info = DeckInfo { video_id: "aaa".into(), ..DeckInfo::default() };
+        let info = DeckInfo {
+            video_id: "aaa".into(),
+            ..DeckInfo::default()
+        };
         // YouTube autoplay moved the faded-out deck to another video.
         assert!(is_unrequested_video(0, 1, false, &info, &report("bbb")));
         // The same video (user pressed play in the deck window) is followed.
@@ -1059,9 +1239,18 @@ mod tests {
         // The active deck, a running fade, a cued deck and unknown ids are left alone.
         assert!(!is_unrequested_video(1, 1, false, &info, &report("bbb")));
         assert!(!is_unrequested_video(0, 1, true, &info, &report("bbb")));
-        let cued = DeckInfo { cued: true, ..info.clone() };
+        let cued = DeckInfo {
+            cued: true,
+            ..info.clone()
+        };
         assert!(!is_unrequested_video(0, 1, false, &cued, &report("bbb")));
-        assert!(!is_unrequested_video(0, 1, false, &DeckInfo::default(), &report("bbb")));
+        assert!(!is_unrequested_video(
+            0,
+            1,
+            false,
+            &DeckInfo::default(),
+            &report("bbb")
+        ));
         assert!(!is_unrequested_video(0, 1, false, &info, &report("")));
     }
 
@@ -1093,12 +1282,18 @@ mod tests {
 
     #[test]
     fn parses_the_same_links_as_cr009() {
-        assert_eq!(parse_youtube("https://youtu.be/-fMEMCLuY7M?si=x"), Some((Some("-fMEMCLuY7M".into()), None)));
+        assert_eq!(
+            parse_youtube("https://youtu.be/-fMEMCLuY7M?si=x"),
+            Some((Some("-fMEMCLuY7M".into()), None))
+        );
         assert_eq!(
             parse_youtube("https://music.youtube.com/watch?v=yTwCRr3amV4&list=PL123abc"),
             Some((Some("yTwCRr3amV4".into()), Some("PL123abc".into())))
         );
-        assert_eq!(parse_youtube("https://www.youtube.com/playlist?list=PL123abc"), Some((None, Some("PL123abc".into()))));
+        assert_eq!(
+            parse_youtube("https://www.youtube.com/playlist?list=PL123abc"),
+            Some((None, Some("PL123abc".into())))
+        );
         for bad in [
             "http://www.youtube.com/watch?v=M7lc1UVf-VE",
             "https://youtube.com.evil.test/watch?v=M7lc1UVf-VE",
@@ -1114,7 +1309,10 @@ mod tests {
 
     #[test]
     fn builds_full_watch_pages_and_cue_flag() {
-        assert_eq!(watch_url(Some("-fMEMCLuY7M"), None, false).unwrap(), "https://www.youtube.com/watch?v=-fMEMCLuY7M");
+        assert_eq!(
+            watch_url(Some("-fMEMCLuY7M"), None, false).unwrap(),
+            "https://www.youtube.com/watch?v=-fMEMCLuY7M"
+        );
         assert_eq!(
             watch_url(Some("-fMEMCLuY7M"), Some("PL1"), true).unwrap(),
             "https://www.youtube.com/watch?v=-fMEMCLuY7M&list=PL1&lalin_cue=1"
@@ -1124,10 +1322,18 @@ mod tests {
 
     #[test]
     fn navigation_stays_on_youtube_and_google_sign_in() {
-        assert!(allowed_navigation(&Url::parse("https://www.youtube.com/watch?v=x").unwrap()));
-        assert!(allowed_navigation(&Url::parse("https://accounts.google.com/signin").unwrap()));
-        assert!(!allowed_navigation(&Url::parse("https://evil.test/").unwrap()));
-        assert!(!allowed_navigation(&Url::parse("http://www.youtube.com/").unwrap()));
+        assert!(allowed_navigation(
+            &Url::parse("https://www.youtube.com/watch?v=x").unwrap()
+        ));
+        assert!(allowed_navigation(
+            &Url::parse("https://accounts.google.com/signin").unwrap()
+        ));
+        assert!(!allowed_navigation(
+            &Url::parse("https://evil.test/").unwrap()
+        ));
+        assert!(!allowed_navigation(
+            &Url::parse("http://www.youtube.com/").unwrap()
+        ));
     }
 
     #[test]
@@ -1135,12 +1341,21 @@ mod tests {
         let mut state = DecksState::new();
         state.auto = true;
         state.fade_seconds = 6.0;
-        state.decks[0] = DeckInfo { loaded: true, duration: 200.0, time: 100.0, paused: false, ..Default::default() };
+        state.decks[0] = DeckInfo {
+            loaded: true,
+            duration: 200.0,
+            time: 100.0,
+            paused: false,
+            ..Default::default()
+        };
         assert!(!state.should_auto_start(), "too early");
         state.decks[0].time = 195.0;
         assert!(!state.should_auto_start(), "next deck empty");
         state.decks[1].loaded = true;
-        assert!(!state.should_auto_start(), "next deck holds an old, already played video");
+        assert!(
+            !state.should_auto_start(),
+            "next deck holds an old, already played video"
+        );
         state.decks[1].cued = true;
         assert!(state.should_auto_start());
         state.decks[0].ad = true;
@@ -1154,7 +1369,10 @@ mod tests {
     }
 
     fn lockup(kind: &str, id: &str, title: &str, badge: Option<&str>) -> Value {
-        let badges: Vec<Value> = badge.map(|t| json!({ "thumbnailBadgeViewModel": { "text": t } })).into_iter().collect();
+        let badges: Vec<Value> = badge
+            .map(|t| json!({ "thumbnailBadgeViewModel": { "text": t } }))
+            .into_iter()
+            .collect();
         json!({ "lockupViewModel": {
             "contentType": kind,
             "contentId": id,
@@ -1205,15 +1423,26 @@ mod tests {
     #[test]
     fn clock_badges_only() {
         assert!(is_clock("4:02") && is_clock("1:02:33"));
-        assert!(!is_clock("LIVE") && !is_clock("20 videos") && !is_clock("4:") && !is_clock("123:45"));
+        assert!(
+            !is_clock("LIVE") && !is_clock("20 videos") && !is_clock("4:") && !is_clock("123:45")
+        );
     }
 
     #[test]
     fn manifest_names_resolve_through_locale_messages() {
         let messages = json!({ "appName": { "message": "AdBlocker for YouTube™" } });
-        assert_eq!(resolve_manifest_text("__MSG_appName__", Some(&messages)), "AdBlocker for YouTube™");
-        assert_eq!(resolve_manifest_text("__MSG_APPNAME__", Some(&messages)), "AdBlocker for YouTube™");
-        assert_eq!(resolve_manifest_text("__MSG_missing__", Some(&messages)), "missing");
+        assert_eq!(
+            resolve_manifest_text("__MSG_appName__", Some(&messages)),
+            "AdBlocker for YouTube™"
+        );
+        assert_eq!(
+            resolve_manifest_text("__MSG_APPNAME__", Some(&messages)),
+            "AdBlocker for YouTube™"
+        );
+        assert_eq!(
+            resolve_manifest_text("__MSG_missing__", Some(&messages)),
+            "missing"
+        );
         assert_eq!(resolve_manifest_text("Plain Name", None), "Plain Name");
     }
 }
