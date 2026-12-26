@@ -87,11 +87,18 @@ jobs:
           # Tauri decodes the base64 key file content itself; pass the secret as-is (preflight already validated it).
           $env:TAURI_SIGNING_PRIVATE_KEY = $env:PLAY_TAURI_SIGNING_PRIVATE_KEY.Trim()
           $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $env:PLAY_TAURI_SIGNING_PRIVATE_KEY_PASSWORD
-          npm run tauri -- build --ci
+          npm run tauri -- build --ci --config src-tauri/tauri.release.conf.json
           $buildExitCode = $LASTEXITCODE
           Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY -ErrorAction SilentlyContinue
           Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -ErrorAction SilentlyContinue
           if ($buildExitCode -ne 0) { exit $buildExitCode }
+
+      - name: Check bundled license files
+        shell: pwsh
+        run: |
+          foreach ($name in "THIRD_PARTY_NOTICES.txt", "LICENSE") {
+            if (-not (Test-Path -LiteralPath "apps/play-desktop/src-tauri/target/release/$name")) { throw "$name was not bundled with the app." }
+          }
 
       - name: Check Play executable stack reserve
         run: node tools/verify/check_play_pe_stack.mjs apps/play-desktop/src-tauri/target/release/lalin-play.exe
