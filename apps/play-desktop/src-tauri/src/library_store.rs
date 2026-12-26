@@ -754,7 +754,7 @@ fn managed_row_is_visible(
     if publication_is_retired(database, publication_id)? {
         return Ok(false);
     }
-    let Some(prepared) = crate::local_media_store::load_publication(directory, publication_id)?
+    let Ok(Some(prepared)) = crate::local_media_store::load_publication(directory, publication_id)
     else {
         return Ok(false);
     };
@@ -820,10 +820,9 @@ fn managed_recovery_candidate(
     let Some(publication_id) = row.get("publication_id").and_then(Value::as_str) else {
         return Ok(None);
     };
-    let Some(track_id) = row.get("id").and_then(Value::as_str) else {
-        return Ok(None);
-    };
-    if publication_is_retired(database, publication_id)? || track_is_retired(database, track_id)? {
+    // Removal retires the publication. A track-level record also covers a song that
+    // was removed and then imported again, which must stay repairable.
+    if publication_is_retired(database, publication_id)? {
         return Ok(None);
     }
     let prepared = match crate::local_media_store::load_publication(directory, publication_id) {
@@ -1257,9 +1256,9 @@ pub fn initialize_catalog(directory: &Path) -> Result<Library, String> {
             &DEFAULT_CACHE_QUOTA.to_string(),
         )?;
     }
-    reconcile_publications_locked(&database, directory)?;
+    reconcile_at_startup(&database, directory)?;
     migrate_unpublished_managed_rows(&database, directory)?;
-    reconcile_publications_locked(&database, directory)?;
+    reconcile_at_startup(&database, directory)?;
     read_catalog_from(&database, directory)
 }
 
@@ -1300,6 +1299,30 @@ fn replace_catalog_in_storage(
             replacement_tracks.push(track);
         }
     }
+    // A row the catalog cannot show was never offered to the caller, so leaving it
+    // out of the replacement is not a removal. Keep it for repair.
+    let listed = library
+        .tracks
+        .iter()
+        .map(|track| track.id.as_str())
+        .collect::<HashSet<_>>();
+    for row in &existing {
+        let Some(id) = row.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if row.get("storage_kind").and_then(Value::as_str) != Some("managed") || listed.contains(id)
+        {
+            continue;
+        }
+        // The track-level record outlives a later re-import, so ask the publication.
+        let retired = match row.get("publication_id").and_then(Value::as_str) {
+            Some(publication_id) => publication_is_retired(database, publication_id)?,
+            None => track_is_retired(database, id)?,
+        };
+        if !retired && !managed_row_is_visible(database, directory, row)? {
+            protected_active_ids.insert(id);
+        }
+    }
     let desired_by_id = replacement_tracks
         .iter()
         .map(|track| (track.id.as_str(), *track))
@@ -1309,6 +1332,10 @@ fn replace_catalog_in_storage(
         .map(|track| track.id.as_str())
         .chain(protected_active_ids.iter().copied())
         .collect::<HashSet<_>>();
+    // Kept rows count too: a table over the limit cannot be read again at all.
+    if desired.len() > MAX_TRACKS {
+        return Err("คลังรองรับไม่เกิน 10,000 ไฟล์ในรุ่นนี้".into());
+    }
     let retirements = existing
         .iter()
         .filter(|row| row.get("storage_kind").and_then(Value::as_str) == Some("managed"))
@@ -1510,19 +1537,40 @@ pub fn publish_prepared(
     publish_prepared_locked(&database, directory, prepared)
 }
 
+/// Startup reconciliation. A conflicting publication stays hidden by the visibility
+/// predicate, so it is not a reason to keep the whole library closed.
+fn reconcile_at_startup(database: &Storage, directory: &Path) -> Result<(), String> {
+    match reconcile_publications_locked(database, directory) {
+        Err(error) if !error.starts_with("RECONCILIATION_REQUIRED") => Err(error),
+        _ => Ok(()),
+    }
+}
+
 fn reconcile_publications_locked(database: &Storage, directory: &Path) -> Result<(), String> {
+    let mut conflict = Ok(());
     for publication_id in crate::local_media_store::publication_ids(directory)? {
         if publication_is_retired(database, &publication_id)? {
             continue;
         }
-        let Some(prepared) =
-            crate::local_media_store::load_publication(directory, &publication_id)?
+        // One unreadable journal or damaged object must not stop startup.
+        let Ok(Some(prepared)) =
+            crate::local_media_store::load_publication(directory, &publication_id)
         else {
             continue;
         };
-        publish_prepared_locked(database, directory, &prepared)?;
+        if let Err(error) = publish_prepared_locked(database, directory, &prepared) {
+            // Publishing verifies the object before it writes anything, so skipping a
+            // damaged one leaves its row and journal for repair. Other errors still stop.
+            if crate::local_media_store::verify_prepared_object(directory, &prepared).is_ok() {
+                if !error.starts_with("RECONCILIATION_REQUIRED") {
+                    return Err(error);
+                }
+                // Report the conflict only after the remaining publications are done.
+                conflict = Err(error);
+            }
+        }
     }
-    Ok(())
+    conflict
 }
 
 fn migrate_unpublished_managed_rows(database: &Storage, directory: &Path) -> Result<(), String> {
@@ -2703,6 +2751,187 @@ mod tests {
             assert_eq!(recovery_namespace_snapshot(dir.path()), rows, "{case}");
             assert_eq!(media_snapshot(dir.path()), media, "{case}");
         }
+    }
+
+    #[test]
+    fn startup_survives_damaged_committed_object_and_offers_repair() {
+        for damaged_bytes in [None, Some(b"corrupt bytes".as_slice())] {
+            let dir = tempdir().unwrap();
+            let (track, source, object) = recovery_fixture(dir.path());
+            let neighbor_source = dir.path().join("neighbor.mp3");
+            fs::write(&neighbor_source, b"another complete audio object").unwrap();
+            let neighbor =
+                prepared_import_fixture(dir.path(), &neighbor_source, "test-healthy-neighbor");
+            let neighbor = publish_prepared(dir.path(), &neighbor).unwrap();
+            set_favorite(dir.path(), &track.id, true).unwrap();
+            initialize_catalog(dir.path()).unwrap();
+            match damaged_bytes {
+                None => fs::remove_file(&object).unwrap(),
+                Some(bytes) => fs::write(&object, bytes).unwrap(),
+            }
+            let rows = recovery_namespace_snapshot(dir.path());
+            let journals = journal_snapshot(dir.path());
+            forget_database(dir.path());
+
+            let started =
+                initialize_catalog(dir.path()).expect("one damaged object must not stop startup");
+
+            assert_eq!(started.tracks.len(), 1);
+            assert_eq!(started.tracks[0].id, neighbor.id);
+            assert_eq!(list_damaged_tracks(dir.path()).unwrap().len(), 1);
+            assert_eq!(recovery_namespace_snapshot(dir.path()), rows);
+            assert_eq!(journal_snapshot(dir.path()), journals);
+
+            let restored =
+                restore_managed_track(dir.path(), &track.id, source.to_str().unwrap(), |_| Ok(()))
+                    .unwrap();
+            assert!(restored.favorite);
+            forget_database(dir.path());
+            assert_eq!(initialize_catalog(dir.path()).unwrap().tracks.len(), 2);
+        }
+    }
+
+    #[test]
+    fn startup_defers_uncommitted_publication_until_its_object_returns() {
+        let dir = tempdir().unwrap();
+        let prepared = prepared_fixture(dir.path());
+        let object = dir.path().join(&prepared.object_receipt.relative_path);
+        let bytes = fs::read(&object).unwrap();
+        fs::remove_file(&object).unwrap();
+        let journals = journal_snapshot(dir.path());
+
+        let started =
+            initialize_catalog(dir.path()).expect("an unfinished import must not stop startup");
+
+        assert!(started.tracks.is_empty());
+        assert_eq!(journal_snapshot(dir.path()), journals);
+        fs::write(&object, bytes).unwrap();
+        forget_database(dir.path());
+        assert_eq!(initialize_catalog(dir.path()).unwrap().tracks.len(), 1);
+    }
+
+    #[test]
+    fn startup_survives_unreadable_publication_journal() {
+        let dir = tempdir().unwrap();
+        let (_track, _source, object) = recovery_fixture(dir.path());
+        initialize_catalog(dir.path()).unwrap();
+        let journal = journal_snapshot(dir.path()).remove(0).0;
+        let text = fs::read_to_string(&journal).unwrap();
+        fs::write(
+            &journal,
+            format!("{}\nnot json\n", text.lines().next().unwrap()),
+        )
+        .unwrap();
+        let rows = recovery_namespace_snapshot(dir.path());
+        let journals = journal_snapshot(dir.path());
+        forget_database(dir.path());
+
+        let started =
+            initialize_catalog(dir.path()).expect("one unreadable journal must not stop startup");
+
+        assert!(started.tracks.is_empty());
+        assert!(object.is_file());
+        assert_eq!(recovery_namespace_snapshot(dir.path()), rows);
+        assert_eq!(journal_snapshot(dir.path()), journals);
+    }
+
+    #[test]
+    fn hidden_damaged_row_survives_catalog_replacement() {
+        let dir = tempdir().unwrap();
+        let (track, source, object) = recovery_fixture(dir.path());
+        set_favorite(dir.path(), &track.id, true).unwrap();
+        fs::remove_file(&object).unwrap();
+        forget_database(dir.path());
+        let started = initialize_catalog(dir.path()).unwrap();
+
+        replace_catalog(dir.path(), &started).unwrap();
+
+        forget_database(dir.path());
+        initialize_catalog(dir.path()).unwrap();
+        assert_eq!(list_damaged_tracks(dir.path()).unwrap().len(), 1);
+        let restored =
+            restore_managed_track(dir.path(), &track.id, source.to_str().unwrap(), |_| Ok(()))
+                .unwrap();
+        assert!(restored.favorite);
+    }
+
+    #[test]
+    fn reimport_beside_unreadable_journal_does_not_stop_next_start() {
+        let dir = tempdir().unwrap();
+        let (_track, source, _object) = recovery_fixture(dir.path());
+        let journal = journal_snapshot(dir.path()).remove(0).0;
+        let text = fs::read_to_string(&journal).unwrap();
+        fs::write(
+            &journal,
+            format!("{}\nnot json\n", text.lines().next().unwrap()),
+        )
+        .unwrap();
+        let copy = dir.path().join("copy.mp3");
+        fs::copy(&source, &copy).unwrap();
+        let again = prepared_import_fixture(dir.path(), &copy, "test-reimport");
+        assert!(publish_prepared(dir.path(), &again).is_err());
+        forget_database(dir.path());
+
+        initialize_catalog(dir.path()).expect("a conflicting import must not stop startup");
+    }
+
+    #[test]
+    fn reimport_after_unfinished_import_does_not_stop_next_start() {
+        let dir = tempdir().unwrap();
+        let unfinished = prepared_fixture(dir.path());
+        fs::remove_file(dir.path().join(&unfinished.object_receipt.relative_path)).unwrap();
+        let copy = dir.path().join("copy.mp3");
+        fs::copy(dir.path().join("fixture.mp3"), &copy).unwrap();
+        let again = prepared_import_fixture(dir.path(), &copy, "test-reimport");
+        publish_prepared(dir.path(), &again).unwrap();
+        forget_database(dir.path());
+
+        let started = initialize_catalog(dir.path())
+            .expect("an older unfinished import must not stop startup");
+
+        assert_eq!(started.tracks.len(), 1);
+    }
+
+    #[test]
+    fn reimported_song_stays_repairable_after_its_earlier_removal() {
+        let dir = tempdir().unwrap();
+        let (first, source, object) = recovery_fixture(dir.path());
+        remove_track(dir.path(), &first.id).unwrap();
+        let again = prepared_import_fixture(dir.path(), &source, "test-reimport");
+        let track = publish_prepared(dir.path(), &again).unwrap();
+        assert_eq!(track.id, first.id);
+        set_favorite(dir.path(), &track.id, true).unwrap();
+        fs::remove_file(&object).unwrap();
+        forget_database(dir.path());
+        let started = initialize_catalog(dir.path()).unwrap();
+
+        replace_catalog(dir.path(), &started).unwrap();
+
+        assert_eq!(list_damaged_tracks(dir.path()).unwrap().len(), 1);
+        let restored =
+            restore_managed_track(dir.path(), &track.id, source.to_str().unwrap(), |_| Ok(()))
+                .unwrap();
+        assert!(restored.favorite);
+    }
+
+    #[test]
+    fn replacement_counts_hidden_rows_toward_the_library_limit() {
+        let dir = tempdir().unwrap();
+        let (_track, _source, object) = recovery_fixture(dir.path());
+        fs::remove_file(&object).unwrap();
+        let tracks = (0..MAX_TRACKS)
+            .map(|index| {
+                let mut track = crate::library::track(&dir.path().join(format!("{index}.wav")));
+                track.id = format!("limit-{index}");
+                track
+            })
+            .collect();
+        let rows = recovery_namespace_snapshot(dir.path());
+
+        let error = replace_catalog(dir.path(), &Library { version: 1, tracks }).unwrap_err();
+
+        assert!(error.contains("10,000"), "{error}");
+        assert_eq!(recovery_namespace_snapshot(dir.path()), rows);
     }
 
     #[test]
