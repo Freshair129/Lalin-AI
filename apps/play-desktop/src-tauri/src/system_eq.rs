@@ -84,7 +84,12 @@ fn is_include_line(line: &str) -> bool {
 
 pub fn status_for(dir: Option<PathBuf>) -> SystemEqStatus {
     let Some(dir) = dir.filter(|dir| dir.is_dir()) else {
-        return SystemEqStatus { installed: false, config_dir: None, linked: false, writable: false };
+        return SystemEqStatus {
+            installed: false,
+            config_dir: None,
+            linked: false,
+            writable: false,
+        };
     };
     let include = dir.join(INCLUDE_FILE);
     let included = fs::read_to_string(dir.join("config.txt"))
@@ -106,8 +111,11 @@ pub fn write_curve(dir: &Path, curve: &SystemEqCurve) -> Result<(), String> {
         .write(true)
         .truncate(true)
         .open(dir.join(INCLUDE_FILE))
-        .map_err(|error| format!("ยังเขียนไฟล์ EQ ของ Equalizer APO ไม่ได้ ({error}) — กดตั้งค่าใหม่อีกครั้ง"))?;
-    file.write_all(render_curve(curve).as_bytes()).map_err(|error| error.to_string())
+        .map_err(|error| {
+            format!("ยังเขียนไฟล์ EQ ของ Equalizer APO ไม่ได้ ({error}) — กดตั้งค่าใหม่อีกครั้ง")
+        })?;
+    file.write_all(render_curve(curve).as_bytes())
+        .map_err(|error| error.to_string())
 }
 
 /// Elevated part of setup. Idempotent: running it again changes nothing.
@@ -126,7 +134,11 @@ pub fn link(dir: &Path) -> Result<(), String> {
         }
     }
     if !include.exists() {
-        let flat = SystemEqCurve { enabled: false, preamp: 0.0, gains: vec![] };
+        let flat = SystemEqCurve {
+            enabled: false,
+            preamp: 0.0,
+            gains: vec![],
+        };
         fs::write(&include, render_curve(&flat)).map_err(|error| error.to_string())?;
     }
     let text = existing.unwrap_or_default();
@@ -147,7 +159,10 @@ pub fn unlink(dir: &Path) -> Result<(), String> {
     let config = dir.join("config.txt");
     if let Ok(text) = fs::read_to_string(&config) {
         if text.lines().any(is_include_line) {
-            let kept: Vec<&str> = text.split_inclusive('\n').filter(|line| !is_include_line(line)).collect();
+            let kept: Vec<&str> = text
+                .split_inclusive('\n')
+                .filter(|line| !is_include_line(line))
+                .collect();
             fs::write(&config, kept.concat()).map_err(|error| error.to_string())?;
         }
     }
@@ -173,11 +188,16 @@ mod platform {
     use std::os::windows::process::CommandExt;
 
     fn wide(text: &str) -> Vec<u16> {
-        std::ffi::OsStr::new(text).encode_wide().chain(Some(0)).collect()
+        std::ffi::OsStr::new(text)
+            .encode_wide()
+            .chain(Some(0))
+            .collect()
     }
 
     fn read_hklm_string(subkey: &str, value: &str) -> Option<String> {
-        use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+        use windows_sys::Win32::System::Registry::{
+            RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
+        };
         let subkey = wide(subkey);
         let value = wide(value);
         let mut buffer = vec![0u16; 1024];
@@ -228,14 +248,22 @@ mod platform {
             .creation_flags(CREATE_NO_WINDOW)
             .status()
             .map_err(|error| error.to_string())?;
-        if status.success() { Ok(()) } else { Err(format!("icacls exited with {status}")) }
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("icacls exited with {status}"))
+        }
     }
 
     /// Runs this executable elevated (UAC) with the helper flag and waits for it.
     pub fn run_elevated(action: &str, account: &str) -> Result<(), String> {
         use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
-        use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, WaitForSingleObject, INFINITE,
+        };
+        use windows_sys::Win32::UI::Shell::{
+            ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+        };
         use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
         let exe = std::env::current_exe().map_err(|error| error.to_string())?;
@@ -266,17 +294,27 @@ mod platform {
             return Ok(());
         }
         let reason = fs::read_to_string(helper_log_path()).unwrap_or_default();
-        Err(format!("ตั้งค่า Equalizer APO ไม่สำเร็จ (exit {code}) {reason}").trim().to_string())
+        Err(format!("ตั้งค่า Equalizer APO ไม่สำเร็จ (exit {code}) {reason}")
+            .trim()
+            .to_string())
     }
 }
 
 #[cfg(not(windows))]
 mod platform {
     use super::*;
-    pub fn config_dir() -> Option<PathBuf> { None }
-    pub fn current_account() -> Option<String> { None }
-    pub fn grant_modify(_: &Path, _: &str) -> Result<(), String> { Err("Windows only".into()) }
-    pub fn run_elevated(_: &str, _: &str) -> Result<(), String> { Err("Equalizer APO is Windows only".into()) }
+    pub fn config_dir() -> Option<PathBuf> {
+        None
+    }
+    pub fn current_account() -> Option<String> {
+        None
+    }
+    pub fn grant_modify(_: &Path, _: &str) -> Result<(), String> {
+        Err("Windows only".into())
+    }
+    pub fn run_elevated(_: &str, _: &str) -> Result<(), String> {
+        Err("Equalizer APO is Windows only".into())
+    }
 }
 
 /// Entry point for the elevated helper. Returns `Some(exit code)` when this
@@ -290,7 +328,10 @@ pub fn run_helper_from_args() -> Option<i32> {
         let dir = platform::config_dir().ok_or("Equalizer APO config folder not found")?;
         match args.get(2).map(String::as_str) {
             Some("link") => {
-                let account = args.get(3).filter(|a| valid_account(a)).ok_or("invalid account")?;
+                let account = args
+                    .get(3)
+                    .filter(|a| valid_account(a))
+                    .ok_or("invalid account")?;
                 link(&dir)?;
                 platform::grant_modify(&dir.join(INCLUDE_FILE), account)
             }
@@ -320,7 +361,9 @@ pub async fn setup_system_eq() -> Result<SystemEqStatus, String> {
         // APO's installer gives Users full control of its config folder, so this
         // usually works without elevation. UAC is only the fallback.
         if link(&dir).is_err() {
-            let account = platform::current_account().filter(|a| valid_account(a)).ok_or("ไม่พบชื่อบัญชีผู้ใช้")?;
+            let account = platform::current_account()
+                .filter(|a| valid_account(a))
+                .ok_or("ไม่พบชื่อบัญชีผู้ใช้")?;
             platform::run_elevated("link", &account)?;
         }
         Ok(status_for(platform::config_dir()))
@@ -358,12 +401,20 @@ mod tests {
     use tempfile::tempdir;
 
     fn curve(enabled: bool, preamp: f64, gains: Vec<f64>) -> SystemEqCurve {
-        SystemEqCurve { enabled, preamp, gains }
+        SystemEqCurve {
+            enabled,
+            preamp,
+            gains,
+        }
     }
 
     #[test]
     fn renders_ten_peaking_filters_with_headroom() {
-        let text = render_curve(&curve(true, -3.0, vec![5.0, 4.0, 3.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]));
+        let text = render_curve(&curve(
+            true,
+            -3.0,
+            vec![5.0, 4.0, 3.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ));
         assert!(text.contains("Preamp: -5.0 dB\r\n"), "{text}");
         assert!(text.contains("Filter 1: ON PK Fc 31 Hz Gain 5.0 dB Q 1.40\r\n"));
         assert!(text.contains("Filter 10: ON PK Fc 16000 Hz Gain 0.0 dB Q 1.40\r\n"));
@@ -396,15 +447,23 @@ mod tests {
         link(dir.path()).unwrap();
         let linked = fs::read_to_string(dir.path().join("config.txt")).unwrap();
         assert_eq!(linked.matches(INCLUDE_LINE).count(), 1);
-        assert_eq!(fs::read_to_string(dir.path().join(BACKUP_FILE)).unwrap(), original);
+        assert_eq!(
+            fs::read_to_string(dir.path().join(BACKUP_FILE)).unwrap(),
+            original
+        );
         let status = status_for(Some(dir.path().to_path_buf()));
         assert!(status.installed && status.linked && status.writable);
 
         write_curve(dir.path(), &curve(true, 0.0, vec![2.0; 10])).unwrap();
-        assert!(fs::read_to_string(dir.path().join(INCLUDE_FILE)).unwrap().contains("Gain 2.0 dB"));
+        assert!(fs::read_to_string(dir.path().join(INCLUDE_FILE))
+            .unwrap()
+            .contains("Gain 2.0 dB"));
 
         unlink(dir.path()).unwrap();
-        assert_eq!(fs::read_to_string(dir.path().join("config.txt")).unwrap(), original);
+        assert_eq!(
+            fs::read_to_string(dir.path().join("config.txt")).unwrap(),
+            original
+        );
         assert!(!dir.path().join(INCLUDE_FILE).exists());
         assert!(!status_for(Some(dir.path().to_path_buf())).linked);
     }
